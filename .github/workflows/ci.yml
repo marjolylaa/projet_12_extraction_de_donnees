@@ -57,7 +57,11 @@ jobs:
           enable-cache: true
 
       - name: Audit SCA des dépendances (pip-audit)
-        run: uvx pip-audit -r requirements.txt
+        # Exception temporaire documentée (VEX) : CVE-2026-137940 (PIL.ImageMath)
+        # - Non atteignable : PIL.ImageMath n'est jamais appelé (pillow est transitif via streamlit)
+        # - Aucun correctif stable sur PyPI à ce jour (en attente de pillow>=13.1.0)
+        # -> Retirer --ignore-vuln et mettre à jour uv.lock dès la sortie stable de pillow 13.1.0
+        run: uvx pip-audit -r requirements.txt --ignore-vuln CVE-2026-137940
 
       - name: Vérifier les fins de ligne Unix (LF) du script PostgreSQL RBAC
         run: |
