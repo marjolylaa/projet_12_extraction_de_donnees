@@ -1,0 +1,3 @@
+# Garantit les fins de ligne Unix (LF) pour les scripts exécutés dans les conteneurs Linux
+*.sh text eol=lf
+Dockerfile text eol=lf

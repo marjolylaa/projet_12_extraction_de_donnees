@@ -1,0 +1,5 @@
+[client]
+# Masque le bouton Deploy et les options développeur tout en conservant le menu utilisateur
+toolbarMode = "viewer"
+# Empêche l'exposition de stack traces internes au public
+showErrorDetails = "none"

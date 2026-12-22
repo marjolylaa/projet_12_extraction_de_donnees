@@ -1,0 +1,112 @@
+# Stack locale sécurisée : Apache Airflow 2.10.4 + PostgreSQL 18 (SCRAM-SHA-256 & RBAC)
+# Aucun secret codé en dur : renseignez les variables dans .env (modèle : .env.example)
+
+x-airflow-common: &airflow-common
+  build:
+    context: .
+    dockerfile: docker/airflow/Dockerfile
+  user: "${AIRFLOW_UID:-50000}:0"
+  security_opt:
+    - no-new-privileges:true
+  env_file:
+    - .env
+  environment:
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_ADMIN_USER:?POSTGRES_ADMIN_USER requis}:${POSTGRES_ADMIN_PASSWORD:?POSTGRES_ADMIN_PASSWORD requis}@postgres_warehouse:5432/airflow_meta
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:?AIRFLOW_FERNET_KEY requis}
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "false"
+    # Connexion entrepôt : rôle applicatif moindre privilège (etl_writer)
+    DB_HOST: postgres_warehouse
+    DB_PORT: "5432"
+    DB_NAME: ${POSTGRES_DB:-multimodal_warehouse}
+    DB_USER: ${ETL_WRITER_USER:?ETL_WRITER_USER requis}
+    DB_PASSWORD: ${ETL_WRITER_PASSWORD:?ETL_WRITER_PASSWORD requis}
+    DB_SSLMODE: ${DB_SSLMODE:-prefer}
+  volumes:
+    - ./dags:/opt/airflow/dags:ro
+    - ./src:/opt/airflow/src:ro
+    - ./data:/opt/airflow/data
+    - ./logs/airflow:/opt/airflow/logs
+  networks:
+    - etl_internal
+  depends_on:
+    postgres_warehouse:
+      condition: service_healthy
+
+services:
+  postgres_warehouse:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_USER: ${POSTGRES_ADMIN_USER:?POSTGRES_ADMIN_USER requis}
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?POSTGRES_ADMIN_PASSWORD requis}
+      POSTGRES_DB: ${POSTGRES_DB:-multimodal_warehouse}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+      ETL_WRITER_USER: ${ETL_WRITER_USER:?ETL_WRITER_USER requis}
+      ETL_WRITER_PASSWORD: ${ETL_WRITER_PASSWORD:?ETL_WRITER_PASSWORD requis}
+      ML_READER_USER: ${ML_READER_USER:?ML_READER_USER requis}
+      ML_READER_PASSWORD: ${ML_READER_PASSWORD:?ML_READER_PASSWORD requis}
+    ports:
+      # Exposé uniquement en local (configurable via POSTGRES_HOST_PORT, défaut 5434 pour éviter tout conflit avec des PostgreSQL Windows sur 5432/5433)
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5434}:5432"
+    volumes:
+      # Standard officiel PostgreSQL 18 : montage sur /var/lib/postgresql
+      - pg18_data:/var/lib/postgresql
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_ADMIN_USER} -d ${POSTGRES_DB:-multimodal_warehouse}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - etl_internal
+
+  airflow_init:
+    <<: *airflow-common
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        airflow db migrate &&
+        airflow users create \
+          --username "${AIRFLOW_ADMIN_USER:-admin}" \
+          --password "${AIRFLOW_ADMIN_PASSWORD:?AIRFLOW_ADMIN_PASSWORD requis}" \
+          --firstname "Data" \
+          --lastname "Engineer" \
+          --role Admin \
+          --email "${AIRFLOW_ADMIN_EMAIL:-admin@example.local}" || true
+    restart: "no"
+
+  airflow_webserver:
+    <<: *airflow-common
+    command: webserver
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+    depends_on:
+      airflow_init:
+        condition: service_completed_successfully
+
+  airflow_scheduler:
+    <<: *airflow-common
+    command: scheduler
+    restart: unless-stopped
+    depends_on:
+      airflow_init:
+        condition: service_completed_successfully
+
+volumes:
+  pg18_data:
+
+networks:
+  etl_internal:
+    driver: bridge

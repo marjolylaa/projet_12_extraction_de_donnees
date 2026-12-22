@@ -1,0 +1,72 @@
+name: CI — Tests, Typage & Sécurité
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: ["main", "master"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests-and-typing:
+    name: Tests & Mypy (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.15"]
+
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+
+      - name: Installer uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Installer Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Synchroniser les dépendances épinglées (uv.lock)
+        run: uv sync --locked --python ${{ matrix.python-version }}
+
+      - name: Exécuter la suite de tests TDD hors-ligne (pytest)
+        run: uv run --no-sync pytest -v
+
+      - name: Vérifier le typage statique strict (mypy)
+        run: uv run --no-sync mypy src tests dags dashboard
+
+  security-and-compose:
+    name: Audit SCA & Validation Docker Compose
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+
+      - name: Installer uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Audit SCA des dépendances (pip-audit)
+        run: uvx pip-audit -r requirements.txt
+
+      - name: Vérifier les fins de ligne Unix (LF) du script PostgreSQL RBAC
+        run: |
+          python3 -c "import pathlib; b = pathlib.Path('docker/postgres/init/01_init_rbac.sh').read_bytes(); assert b'\r' not in b, 'CRLF detecte!'; print('LF_OK')"
+
+      - name: Valider la syntaxe docker-compose.yml (sans secret réel)
+        env:
+          AIRFLOW_FERNET_KEY: ci_validation_placeholder_only
+        run: |
+          cp .env.example .env
+          trap 'rm -f .env' EXIT
+          docker compose --env-file .env.example config --quiet
